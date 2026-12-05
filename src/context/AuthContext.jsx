@@ -1,128 +1,77 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { supabase, isSupabaseConfigured } from '../config/firebase';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 
 const AuthContext = createContext(null);
+const AUTH_STORAGE_KEY = 'adcrjy_admin_logged_in';
 
-const ADMIN_EMAIL = 'adityaadmin@aditya.ac.in';
-const ADMIN_PASS = 'Adityaadmin@1';
-const SESSION_KEY = 'aditya_admin_session_active';
+// Set your admin email/ID and password (or configure via .env)
+const DEFAULT_ADMIN_ID = import.meta.env.VITE_ADMIN_ID || 'adityaadmin@aditya.ac.in';
+const DEFAULT_ADMIN_PASSWORD = import.meta.env.VITE_ADMIN_PASSWORD || 'admin@123';
 
-export function AuthProvider({ children }) {
-  const [isAdmin, setIsAdmin] = useState(false);
+export const AuthProvider = ({ children }) => {
+  const [isAdmin, setIsAdmin] = useState(() => {
+    try {
+      return localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
   const [loading, setLoading] = useState(true);
   const [sessionExpiredRedirect, setSessionExpiredRedirect] = useState(false);
-  const logoutInProgressRef = useRef(false);
 
-  const logoutAdmin = useCallback(async ({ redirectToHome = false } = {}) => {
-    if (logoutInProgressRef.current) return;
-    logoutInProgressRef.current = true;
-
+  // Hydrate persistent state on mount without auto-logout on tab switch
+  useEffect(() => {
     try {
-      sessionStorage.removeItem(SESSION_KEY);
+      const persisted = localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
+      setIsAdmin(persisted);
+    } catch {
       setIsAdmin(false);
-      if (redirectToHome) {
-        setSessionExpiredRedirect(true);
-      }
-
-      if (isSupabaseConfigured && supabase) {
-        await supabase.auth.signOut();
-      }
     } finally {
-      logoutInProgressRef.current = false;
+      setLoading(false);
     }
   }, []);
 
-  // Initial session check: if tab was closed (sessionStorage cleared), sign out & redirect to Home
+  // Sync login/logout across open tabs
   useEffect(() => {
-    let mounted = true;
-
-    const initSession = async () => {
-      const hasTabSession = sessionStorage.getItem(SESSION_KEY) === 'true';
-
-      if (isSupabaseConfigured && supabase) {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-
-        if (!mounted) return;
-
-        if (session?.user?.email === ADMIN_EMAIL) {
-          if (!hasTabSession) {
-            // Admin tab was closed and reopened
-            await logoutAdmin({ redirectToHome: true });
-          } else {
-            setIsAdmin(true);
-          }
-        } else {
-          sessionStorage.removeItem(SESSION_KEY);
-          setIsAdmin(false);
-        }
-        setLoading(false);
-      } else {
-        setIsAdmin(hasTabSession);
-        setLoading(false);
+    const handleStorageChange = (event) => {
+      if (event.key === AUTH_STORAGE_KEY) {
+        const loggedIn = event.newValue === 'true';
+        setIsAdmin(loggedIn);
       }
     };
 
-    initSession();
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, []);
 
-    if (isSupabaseConfigured && supabase) {
-      const {
-        data: { subscription },
-      } = supabase.auth.onAuthStateChange((event, session) => {
-        if (event === 'SIGNED_OUT') {
-          sessionStorage.removeItem(SESSION_KEY);
-          setIsAdmin(false);
-          setLoading(false);
-        } else if (session?.user?.email === ADMIN_EMAIL) {
-          const hasTabSession = sessionStorage.getItem(SESSION_KEY) === 'true';
-          if (hasTabSession) {
-            setIsAdmin(true);
-          }
-          setLoading(false);
-        }
-      });
+  const loginAdmin = useCallback(async (adminId, password) => {
+    const inputId = String(adminId ?? '').trim().toLowerCase();
+    const expectedId = String(DEFAULT_ADMIN_ID).trim().toLowerCase();
+    const inputPassword = String(password ?? '');
+    const expectedPassword = String(DEFAULT_ADMIN_PASSWORD);
 
-      return () => {
-        mounted = false;
-        subscription.unsubscribe();
-      };
-    }
-
-    return () => {
-      mounted = false;
-    };
-  }, [logoutAdmin]);
-
-  const loginAdmin = async (email, password) => {
-    const cleanEmail = email.trim().toLowerCase();
-
-    if (cleanEmail !== ADMIN_EMAIL) {
-      throw new Error('Unauthorized admin credentials.');
-    }
-
-    if (isSupabaseConfigured && supabase) {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
-      });
-      if (error) {
-        throw new Error(error.message);
+    if (inputId === expectedId && inputPassword === expectedPassword) {
+      try {
+        localStorage.setItem(AUTH_STORAGE_KEY, 'true');
+      } catch {
+        // Ignore storage errors
       }
-      sessionStorage.setItem(SESSION_KEY, 'true');
       setSessionExpiredRedirect(false);
       setIsAdmin(true);
       return true;
     }
 
-    if (password === ADMIN_PASS) {
-      sessionStorage.setItem(SESSION_KEY, 'true');
-      setSessionExpiredRedirect(false);
-      setIsAdmin(true);
-      return true;
-    }
     throw new Error('Invalid Admin ID or Password.');
-  };
+  }, []);
+
+  const logoutAdmin = useCallback(() => {
+    try {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setIsAdmin(false);
+  }, []);
 
   const clearRedirectFlag = useCallback(() => {
     setSessionExpiredRedirect(false);
@@ -132,18 +81,25 @@ export function AuthProvider({ children }) {
     <AuthContext.Provider
       value={{
         isAdmin,
+        isAuthenticated: isAdmin,
         loading,
         sessionExpiredRedirect,
         clearRedirectFlag,
         loginAdmin,
         logoutAdmin,
+        login: loginAdmin,
+        logout: logoutAdmin,
       }}
     >
       {children}
     </AuthContext.Provider>
   );
-}
+};
 
-export function useAuth() {
-  return useContext(AuthContext);
-}
+export const useAuth = () => {
+  const context = useContext(AuthContext);
+  if (!context) {
+    throw new Error('useAuth must be used within an AuthProvider');
+  }
+  return context;
+};
