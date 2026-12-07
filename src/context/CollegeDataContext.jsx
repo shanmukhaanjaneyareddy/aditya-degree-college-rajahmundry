@@ -95,7 +95,7 @@ const DEFAULT_DATA = {
     updatedAt: '',
   },
   topPackagesConfig: {
-    mode: 'all_time', // 'all_time' | 'academic_year'
+    mode: 'all_time',
     selectedAcademicYear: '2025-2026',
   },
   management: [
@@ -200,13 +200,17 @@ export const CollegeDataProvider = ({ children }) => {
         .from('college_portal_state')
         .select('data')
         .eq('id', 1)
-        .single();
+        .maybeSingle();
 
       if (!error && row?.data && pendingWritesRef.current === 0) {
         const merged = mergeWithDefaults(row.data);
         dataRef.current = merged;
         setData(merged);
-        localStorage.setItem(CACHE_KEY, JSON.stringify(merged));
+        try {
+          localStorage.setItem(CACHE_KEY, JSON.stringify(merged));
+        } catch {
+          // Ignore storage quota errors
+        }
       }
     } catch (err) {
       console.error('Error fetching college data:', err);
@@ -237,7 +241,11 @@ export const CollegeDataProvider = ({ children }) => {
             const updated = mergeWithDefaults(payload.new.data);
             dataRef.current = updated;
             setData(updated);
-            localStorage.setItem(CACHE_KEY, JSON.stringify(updated));
+            try {
+              localStorage.setItem(CACHE_KEY, JSON.stringify(updated));
+            } catch {
+              // Ignore storage quota errors
+            }
           }
         }
       )
@@ -281,11 +289,14 @@ export const CollegeDataProvider = ({ children }) => {
         try {
           const { error } = await supabase
             .from('college_portal_state')
-            .upsert({
-              id: 1,
-              data: dataRef.current,
-              updated_at: new Date().toISOString(),
-            });
+            .upsert(
+              {
+                id: 1,
+                data: dataRef.current,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'id' }
+            );
 
           if (error) {
             console.error('Failed to sync changes to Supabase:', error);
@@ -300,7 +311,6 @@ export const CollegeDataProvider = ({ children }) => {
     return task;
   }, []);
 
-  // 1. Drone Video, Announcement Popup & Home Config
   const updateDroneVideo = (droneVideoUpdates) =>
     persistNextData((prev) => ({
       ...prev,
@@ -333,7 +343,6 @@ export const CollegeDataProvider = ({ children }) => {
       topPackagesConfig: { ...prev.topPackagesConfig, ...configUpdates },
     }));
 
-  // 2. Management
   const updateManagementMember = (id, updates) => {
     const target = dataRef.current.management.find((m) => m.id === id);
     if (
@@ -377,7 +386,6 @@ export const CollegeDataProvider = ({ children }) => {
     }));
   };
 
-  // 2b. Development Team (Fixed members: Faculty message only, Student portfolioUrl only)
   const updateFacultyMentorMessage = (id, message) =>
     persistNextData((prev) => ({
       ...prev,
@@ -400,7 +408,6 @@ export const CollegeDataProvider = ({ children }) => {
       },
     }));
 
-  // 3. Academic Years
   const addAcademicYear = (year) => {
     const trimmed = year.trim();
     if (!trimmed) return;
@@ -433,7 +440,6 @@ export const CollegeDataProvider = ({ children }) => {
       academicYears: prev.academicYears.filter((y) => y !== year),
     }));
 
-  // 4. Folders & Media Items
   const addFolder = (folderObj) => {
     return persistNextData((prev) => {
       const siblingOrders = prev.folders
@@ -525,10 +531,12 @@ export const CollegeDataProvider = ({ children }) => {
       const stamped = items.map((item, idx) => {
         const baseMin = minOrderByFolder.get(item.folderId) ?? 0;
         return {
-          id: `media-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
-          uploadedAt: new Date().toISOString(),
-          order: baseMin - items.length + idx,
           ...item,
+          id:
+            item.id ||
+            `media-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+          uploadedAt: item.uploadedAt || new Date().toISOString(),
+          order: baseMin - items.length + idx,
         };
       });
 
@@ -561,7 +569,6 @@ export const CollegeDataProvider = ({ children }) => {
     }));
   };
 
-  // 5. Placements & Placement Years
   const addPlacementYear = (year) => {
     const trimmed = year.trim();
     if (!trimmed) return;

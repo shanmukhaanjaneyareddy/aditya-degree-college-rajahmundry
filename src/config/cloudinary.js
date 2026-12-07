@@ -5,26 +5,42 @@ const UPLOAD_PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET;
 
 async function getAdminAccessToken() {
   if (!isSupabaseConfigured || !supabase) return '';
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  return session?.access_token || '';
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    return session?.access_token || '';
+  } catch {
+    return '';
+  }
 }
 
 export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarget = 'youtube') {
-  const isVideo =
-    resourceType === 'video' || (file?.type && file.type.startsWith('video/'));
+  if (!file) {
+    throw new Error('No file provided for upload.');
+  }
 
-  // 1. Route all images to Cloudinary
+  const isVideo =
+    resourceType === 'video' ||
+    (resourceType !== 'image' && file?.type && file.type.startsWith('video/'));
+
+  // 1. Route all images (including pasted/dropped blobs) to Cloudinary
   if (!isVideo) {
     if (!CLOUD_NAME || !UPLOAD_PRESET) {
       throw new Error(
-        'Cloudinary is not configured. Add VITE_CLOUDINARY_CLOUD_NAME and VITE_CLOUDINARY_UPLOAD_PRESET in .env'
+        'Cloudinary is not configured. Set VITE_CLOUDINARY_CLOUD_NAME and VITE_CLOUDINARY_UPLOAD_PRESET in .env and Vercel.'
       );
     }
 
+    const uploadFile =
+      file instanceof File
+        ? file
+        : new File([file], `upload_${Date.now()}.png`, {
+            type: file.type || 'image/png',
+          });
+
     const formData = new FormData();
-    formData.append('file', file);
+    formData.append('file', uploadFile);
     formData.append('upload_preset', UPLOAD_PRESET);
 
     const res = await fetch(
@@ -35,15 +51,18 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
       }
     );
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.secure_url) {
-      throw new Error(data?.error?.message || 'Failed to upload image to Cloudinary.');
+      throw new Error(
+        data?.error?.message ||
+          `Cloudinary upload failed (${res.status}). Verify upload preset "${UPLOAD_PRESET}" is set to Unsigned.`
+      );
     }
 
     return data.secure_url;
   }
 
-  // 2. Route Drone Video to Supabase Storage (works with existing Home.jsx <video>)
+  // 2. Route Drone Video to Supabase Storage
   if (videoTarget === 'supabase') {
     if (!isSupabaseConfigured || !supabase) {
       throw new Error(
@@ -51,7 +70,7 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
       );
     }
 
-    const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const cleanName = (file.name || 'drone_video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
     const filePath = `videos/${Date.now()}_${Math.random()
       .toString(36)
       .slice(2, 7)}_${cleanName}`;
@@ -61,17 +80,14 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
       .upload(filePath, file, {
         cacheControl: '3600',
         upsert: false,
-        contentType: file.type,
+        contentType: file.type || 'video/mp4',
       });
 
     if (uploadError) {
       throw new Error(uploadError.message);
     }
 
-    const { data } = supabase.storage
-      .from('college-media')
-      .getPublicUrl(filePath);
-
+    const { data } = supabase.storage.from('college-media').getPublicUrl(filePath);
     return data.publicUrl;
   }
 
@@ -84,13 +100,13 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify({
-      title: file.name.replace(/\.[^/.]+$/, ''),
+      title: (file.name || 'Campus Video').replace(/\.[^/.]+$/, ''),
       mimeType: file.type || 'video/mp4',
       fileSize: file.size,
     }),
   });
 
-  const initData = await initRes.json();
+  const initData = await initRes.json().catch(() => ({}));
   if (!initRes.ok || !initData.uploadUrl) {
     throw new Error(initData.error || 'Failed to initialize YouTube upload.');
   }
@@ -103,7 +119,7 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
     body: file,
   });
 
-  const videoData = await uploadRes.json();
+  const videoData = await uploadRes.json().catch(() => ({}));
   if (!uploadRes.ok || !videoData.id) {
     throw new Error(videoData?.error?.message || 'YouTube video upload failed.');
   }
@@ -115,7 +131,6 @@ export async function deleteMediaFromCloud(url) {
   if (!url || typeof url !== 'string') return;
 
   try {
-    // Delete from Cloudinary if URL belongs to Cloudinary
     if (url.includes('res.cloudinary.com/')) {
       const token = await getAdminAccessToken();
       const res = await fetch('/api/cloudinary-delete', {
@@ -134,7 +149,6 @@ export async function deleteMediaFromCloud(url) {
       return;
     }
 
-    // Fallback: Delete Supabase Storage object if URL is from Supabase
     const marker = '/storage/v1/object/public/college-media/';
     const idx = url.indexOf(marker);
     if (idx !== -1 && isSupabaseConfigured && supabase) {

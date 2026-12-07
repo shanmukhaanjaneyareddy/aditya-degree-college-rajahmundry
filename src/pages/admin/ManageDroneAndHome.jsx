@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Video, Trophy, Upload, CheckCircle2, Image as ImageIcon, Trash2 } from 'lucide-react';
 import { useCollegeData } from '../../context/CollegeDataContext';
 import { uploadMediaToCloud } from '../../config/cloudinary';
+import SmartImageInput from '../../components/SmartImageInput';
 
 export default function ManageDroneAndHome() {
   const { data, updateDroneVideo, updateAnnouncementPopup, updateTopPackagesConfig } =
@@ -39,8 +40,7 @@ export default function ManageDroneAndHome() {
     setSavedMsg('Home banner & drone settings saved.');
   };
 
-  const handlePopupImageFile = async (e) => {
-    const file = e.target.files?.[0];
+  const handlePopupImageFile = async (file) => {
     if (!file) return;
     setUploadingPopup(true);
     setSavedMsg('');
@@ -52,7 +52,6 @@ export default function ManageDroneAndHome() {
       alert('Popup image upload failed: ' + err.message);
     } finally {
       setUploadingPopup(false);
-      e.target.value = '';
     }
   };
 
@@ -100,27 +99,22 @@ export default function ManageDroneAndHome() {
         </div>
 
         <p className="text-xs text-slate-600 mb-4">
-          Upload an announcement or achievement poster. Visitors will see only this image with a close button when entering the website.
+          Upload, drag & drop, or paste (Ctrl+V) an announcement or achievement poster. Visitors will see only this image with a close button when entering the website.
         </p>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border-2 border-dashed border-slate-300 hover:border-aditya-blue cursor-pointer text-sm font-semibold text-slate-700 bg-slate-50">
-            <Upload className="w-4 h-4 text-aditya-blue" />
-            <span>
-              {uploadingPopup
-                ? 'Uploading Image...'
+        <div className="space-y-3">
+          <SmartImageInput
+            disabled={uploadingPopup}
+            onFilesSelected={(files) => handlePopupImageFile(files[0])}
+            label={
+              uploadingPopup
+                ? 'Uploading Popup Image...'
                 : popup.imageUrl
-                ? 'Change Popup Image'
-                : 'Upload Popup Image'}
-            </span>
-            <input
-              type="file"
-              accept="image/*"
-              onChange={handlePopupImageFile}
-              disabled={uploadingPopup}
-              className="hidden"
-            />
-          </label>
+                ? 'Replace Popup Image (Click, Drag & Drop, or Paste Ctrl+V)'
+                : 'Upload, Drag & Drop, or Paste Popup Image (Ctrl+V)'
+            }
+            sublabel="Supports PNG, JPG, WebP from file picker, drag-and-drop, or clipboard"
+          />
 
           {popup.imageUrl && (
             <button

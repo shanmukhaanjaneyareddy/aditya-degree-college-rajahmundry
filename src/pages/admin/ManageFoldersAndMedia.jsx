@@ -1,8 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   FolderPlus,
   Folder,
-  Upload,
   Trash2,
   ChevronRight,
   ChevronLeft,
@@ -23,6 +22,7 @@ import {
   isYouTubeUrl,
   getYouTubeThumbnailUrl,
 } from '../../config/youtube';
+import SmartImageInput from '../../components/SmartImageInput';
 
 export default function ManageFoldersAndMedia({ section, sectionLabel }) {
   const {
@@ -45,15 +45,12 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [uploading, setUploading] = useState(false);
 
-  // Inline folder rename state
   const [renamingFolderId, setRenamingFolderId] = useState(null);
   const [renameFolderVal, setRenameFolderVal] = useState('');
 
-  // Drag-and-drop state for folder reordering
   const [draggedFolderId, setDraggedFolderId] = useState(null);
   const [dragOverFolderId, setDragOverFolderId] = useState(null);
 
-  // Drag-and-drop state for photo/video reordering inside a folder
   const [draggedMediaId, setDraggedMediaId] = useState(null);
   const [dragOverMediaId, setDragOverMediaId] = useState(null);
 
@@ -108,7 +105,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
     setNewFolderName('');
   };
 
-  // Folder Reordering Helpers
   const moveFolderToIndex = (fromIndex, toIndex) => {
     if (
       fromIndex === toIndex ||
@@ -161,7 +157,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
     setDragOverFolderId(null);
   };
 
-  // Media (Photo/Video) Reordering Helpers
   const moveMediaToIndex = (fromIndex, toIndex) => {
     if (
       fromIndex === toIndex ||
@@ -210,36 +205,40 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
     setDragOverMediaId(null);
   };
 
-  const handleBulkPhotoUpload = async (e) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0 || !currentFolderId) return;
+  const handleProcessPhotoFiles = useCallback(
+    async (files) => {
+      const validFiles = Array.from(files || []).filter(
+        (f) => f && f.type && f.type.startsWith('image/')
+      );
+      if (validFiles.length === 0 || !currentFolderId) return;
 
-    setUploading(true);
-    try {
-      const uploadedItems = [];
-      for (const file of files) {
-        const url = await uploadMediaToCloud(file, 'image');
-        uploadedItems.push({
-          id: `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          folderId: currentFolderId,
-          section,
-          mediaType: 'image',
-          url,
-          caption: caption.trim(),
-          uploadedAt: new Date().toISOString(),
-        });
+      setUploading(true);
+      try {
+        const uploadedItems = [];
+        for (const file of validFiles) {
+          const url = await uploadMediaToCloud(file, 'image');
+          uploadedItems.push({
+            id: `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            folderId: currentFolderId,
+            section,
+            mediaType: 'image',
+            url,
+            caption: caption.trim(),
+            uploadedAt: new Date().toISOString(),
+          });
+        }
+        await addMediaItems(uploadedItems);
+        setCaption('');
+      } catch (err) {
+        alert('Failed uploading images: ' + err.message);
+      } finally {
+        setUploading(false);
       }
-      addMediaItems(uploadedItems);
-      setCaption('');
-    } catch (err) {
-      alert('Failed uploading images: ' + err.message);
-    } finally {
-      setUploading(false);
-      e.target.value = '';
-    }
-  };
+    },
+    [currentFolderId, section, caption, addMediaItems]
+  );
 
-  const handleAddYouTubeVideo = (e) => {
+  const handleAddYouTubeVideo = async (e) => {
     e.preventDefault();
     if (!currentFolderId || !youtubeUrl.trim()) return;
 
@@ -251,7 +250,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
       return;
     }
 
-    addMediaItems([
+    await addMediaItems([
       {
         id: `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         folderId: currentFolderId,
@@ -269,7 +268,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
 
   return (
     <div className="space-y-6">
-      {/* Breadcrumb Navigation */}
       <div className="flex flex-wrap items-center gap-2 bg-white px-4 py-3 rounded-xl border border-slate-200 text-sm">
         <button
           type="button"
@@ -294,7 +292,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
         ))}
       </div>
 
-      {/* Create Folder / Subfolder Box */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <h3 className="text-base font-extrabold text-aditya-navy mb-3 flex items-center gap-2">
           <FolderPlus className="w-5 h-5 text-amber-600" />
@@ -339,7 +336,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
         </form>
       </div>
 
-      {/* Subfolders List (Renameable + Drag & Drop Reorderable) */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500">
@@ -517,7 +513,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
         )}
       </div>
 
-      {/* Photos & YouTube Video Adder + Drag-and-Drop Media Reorder (Active when inside a folder) */}
       {currentFolderId && (
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
           <div>
@@ -528,11 +523,10 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
               </span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Upload photos to Cloudinary, paste a YouTube video link, or drag & drop items below to arrange their display order.
+              Select files, drag & drop images, or paste copied images with Ctrl+V to upload directly to Cloudinary, or add a YouTube video.
             </p>
           </div>
 
-          {/* Shared Caption Input */}
           <div>
             <input
               type="text"
@@ -543,30 +537,19 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
             />
           </div>
 
-          {/* Option A: Bulk Image Upload */}
-          <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
-            <div>
-              <p className="text-sm font-bold text-slate-800">Upload Event Photos</p>
-              <p className="text-xs text-slate-500">
-                Select one or multiple images (JPG, PNG, WebP)
-              </p>
-            </div>
+          <SmartImageInput
+            multiple
+            listenGlobalPaste
+            disabled={uploading}
+            onFilesSelected={handleProcessPhotoFiles}
+            label={
+              uploading
+                ? 'Uploading Images to Cloudinary...'
+                : 'Upload, Drag & Drop, or Paste Event Photos (Ctrl+V)'
+            }
+            sublabel="Pick single/multiple files, drag images onto this box, or copy an image anywhere and press Ctrl+V"
+          />
 
-            <label className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-aditya-navy font-bold text-sm cursor-pointer shadow">
-              <Upload className="w-4 h-4" />
-              <span>{uploading ? 'Uploading Photos...' : 'Select & Upload Images'}</span>
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                disabled={uploading}
-                onChange={handleBulkPhotoUpload}
-                className="hidden"
-              />
-            </label>
-          </div>
-
-          {/* Option B: Paste YouTube Video Link */}
           <form
             onSubmit={handleAddYouTubeVideo}
             className="flex flex-wrap items-center gap-3 p-4 rounded-xl bg-red-50/50 border border-red-200/70"
@@ -594,7 +577,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
             </button>
           </form>
 
-          {/* Existing Photos & Videos in this Folder (Drag & Drop Reorderable) */}
           {folderMedia.length > 0 && (
             <div className="pt-4 border-t border-slate-100 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -643,7 +625,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
                         className="w-full h-full object-cover pointer-events-none"
                       />
 
-                      {/* Position Badge & Drag Handle */}
                       <div className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900/80 text-white text-[11px] font-bold shadow">
                         <GripVertical className="w-3 h-3 text-amber-400" />
                         <span>#{idx + 1}</span>
@@ -656,7 +637,6 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
                         </span>
                       )}
 
-                      {/* Bottom-Right Quick Move Arrows */}
                       {folderMedia.length > 1 && (
                         <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-slate-900/80 rounded-md p-0.5 shadow">
                           <button
