@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Upload, ClipboardPaste } from 'lucide-react';
 
 function extractImageFilesFromClipboard(clipboardData) {
@@ -12,9 +12,11 @@ function extractImageFilesFromClipboard(clipboardData) {
         if (blob) {
           const ext = item.type.split('/')[1]?.split('+')[0] || 'png';
           files.push(
-            new File([blob], `pasted_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`, {
-              type: item.type,
-            })
+            new File(
+              [blob],
+              `pasted_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`,
+              { type: item.type }
+            )
           );
         }
       }
@@ -32,6 +34,34 @@ function extractImageFilesFromClipboard(clipboardData) {
   return files;
 }
 
+function extractImageUrlFromClipboard(clipboardData) {
+  if (!clipboardData) return '';
+
+  const text = (clipboardData.getData('text/plain') || '').trim();
+  if (/^https?:\/\/.+\.(png|jpe?g|webp|gif|avif)(\?.*)?$/i.test(text)) {
+    return text;
+  }
+
+  const html = clipboardData.getData('text/html') || '';
+  const match = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+  if (match?.[1] && /^https?:\/\//i.test(match[1])) {
+    return match[1];
+  }
+
+  return '';
+}
+
+async function fetchUrlAsImageFile(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Could not download pasted image URL.');
+  const blob = await res.blob();
+  if (!blob.type.startsWith('image/')) {
+    throw new Error('Pasted link is not a direct image.');
+  }
+  const ext = blob.type.split('/')[1]?.split('+')[0] || 'png';
+  return new File([blob], `pasted_url_${Date.now()}.${ext}`, { type: blob.type });
+}
+
 export default function SmartImageInput({
   onFilesSelected,
   multiple = false,
@@ -44,18 +74,47 @@ export default function SmartImageInput({
   const [isDragging, setIsDragging] = useState(false);
   const inputRef = useRef(null);
 
-  const forwardFiles = (rawFiles) => {
-    const imageFiles = Array.from(rawFiles || []).filter(
-      (f) => f && f.type && f.type.startsWith('image/')
-    );
-    if (imageFiles.length === 0) return;
-    onFilesSelected(multiple ? imageFiles : [imageFiles[0]]);
-  };
+  const forwardFiles = useCallback(
+    (rawFiles) => {
+      const imageFiles = Array.from(rawFiles || []).filter(
+        (f) => f && f.type && f.type.startsWith('image/')
+      );
+      if (imageFiles.length === 0) return;
+      onFilesSelected(multiple ? imageFiles : [imageFiles[0]]);
+    },
+    [onFilesSelected, multiple]
+  );
+
+  const handleClipboardPayload = useCallback(
+    async (clipboardData) => {
+      if (!clipboardData || disabled) return false;
+
+      const files = extractImageFilesFromClipboard(clipboardData);
+      if (files.length > 0) {
+        forwardFiles(files);
+        return true;
+      }
+
+      const imageUrl = extractImageUrlFromClipboard(clipboardData);
+      if (imageUrl) {
+        try {
+          const downloadedFile = await fetchUrlAsImageFile(imageUrl);
+          forwardFiles([downloadedFile]);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      return false;
+    },
+    [disabled, forwardFiles]
+  );
 
   useEffect(() => {
     if (!listenGlobalPaste || disabled) return;
 
-    const handleWindowPaste = (e) => {
+    const handleWindowPaste = async (e) => {
       const target = e.target;
       const isTextInput =
         target &&
@@ -64,23 +123,22 @@ export default function SmartImageInput({
           target.isContentEditable);
 
       const files = extractImageFilesFromClipboard(e.clipboardData);
-      if (files.length > 0) {
-        if (!isTextInput || e.clipboardData?.types?.includes('Files')) {
-          e.preventDefault();
-          forwardFiles(files);
-        }
+      const imageUrl = !files.length ? extractImageUrlFromClipboard(e.clipboardData) : '';
+
+      if (files.length > 0 || (imageUrl && !isTextInput)) {
+        e.preventDefault();
+        await handleClipboardPayload(e.clipboardData);
       }
     };
 
     window.addEventListener('paste', handleWindowPaste);
     return () => window.removeEventListener('paste', handleWindowPaste);
-  }, [listenGlobalPaste, disabled, multiple]);
+  }, [listenGlobalPaste, disabled, handleClipboardPayload]);
 
-  const handlePaste = (e) => {
-    const files = extractImageFilesFromClipboard(e.clipboardData);
-    if (files.length > 0) {
+  const handlePaste = async (e) => {
+    const handled = await handleClipboardPayload(e.clipboardData);
+    if (handled) {
       e.preventDefault();
-      forwardFiles(files);
     }
   };
 

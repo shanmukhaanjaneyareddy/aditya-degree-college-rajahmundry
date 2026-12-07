@@ -104,6 +104,7 @@ export default function ManageDroneAndHome() {
 
         <div className="space-y-3">
           <SmartImageInput
+            listenGlobalPaste
             disabled={uploadingPopup}
             onFilesSelected={(files) => handlePopupImageFile(files[0])}
             label={
