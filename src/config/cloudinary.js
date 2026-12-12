@@ -2,8 +2,25 @@ import { supabase, isSupabaseConfigured } from './firebase';
 
 const CLOUD_NAME = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME;
 const UPLOAD_PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET;
-const ADMIN_ID = import.meta.env.VITE_ADMIN_ID;
-const ADMIN_PASSWORD = import.meta.env.VITE_ADMIN_PASSWORD;
+const ADMIN_ID = import.meta.env.VITE_ADMIN_ID || 'adityaadmin@aditya.ac.in';
+const ADMIN_PASSWORD = import.meta.env.VITE_ADMIN_PASSWORD || 'admin@123';
+
+const CLOUDINARY_USAGE_EVENT = 'aditya:cloudinary-usage-changed';
+
+function notifyCloudinaryUsageChanged(deltaBytes = 0) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(CLOUDINARY_USAGE_EVENT, { detail: { deltaBytes } })
+    );
+  }
+}
+
+export function onCloudinaryUsageChanged(handler) {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (event) => handler(event?.detail?.deltaBytes || 0);
+  window.addEventListener(CLOUDINARY_USAGE_EVENT, listener);
+  return () => window.removeEventListener(CLOUDINARY_USAGE_EVENT, listener);
+}
 
 async function getAdminAccessToken() {
   if (!isSupabaseConfigured || !supabase) return '';
@@ -15,6 +32,23 @@ async function getAdminAccessToken() {
   } catch {
     return '';
   }
+}
+
+async function buildAdminHeaders() {
+  const token = await getAdminAccessToken();
+  const headers = {
+    'Content-Type': 'application/json',
+  };
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  if (ADMIN_ID && ADMIN_PASSWORD) {
+    headers['x-admin-id'] = ADMIN_ID;
+    headers['x-admin-password'] = ADMIN_PASSWORD;
+  }
+
+  return headers;
 }
 
 export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarget = 'youtube') {
@@ -59,6 +93,9 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
           `Cloudinary upload failed (${res.status}). Verify upload preset "${UPLOAD_PRESET}" is set to Unsigned.`
       );
     }
+
+    const uploadedBytes = Number(data.bytes ?? uploadFile.size ?? 0);
+    notifyCloudinaryUsageChanged(uploadedBytes);
 
     return data.secure_url;
   }
@@ -131,22 +168,9 @@ export async function deleteMediaFromCloud(url) {
 
   try {
     if (url.includes('res.cloudinary.com/')) {
-      const token = await getAdminAccessToken();
-      const headers = {
-        'Content-Type': 'application/json',
-      };
-
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      if (ADMIN_ID && ADMIN_PASSWORD) {
-        headers['x-admin-id'] = ADMIN_ID;
-        headers['x-admin-password'] = ADMIN_PASSWORD;
-      }
-
-      if (!token && (!ADMIN_ID || !ADMIN_PASSWORD)) {
-        return;
-      }
+      const headers = await buildAdminHeaders();
+      const hasAuth = Boolean(headers.Authorization || headers['x-admin-id']);
+      if (!hasAuth) return;
 
       const res = await fetch('/api/cloudinary-delete', {
         method: 'POST',
@@ -157,6 +181,8 @@ export async function deleteMediaFromCloud(url) {
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         console.warn('Cloudinary destroy skipped:', res.status, body?.error || '');
+      } else {
+        notifyCloudinaryUsageChanged(0);
       }
       return;
     }
@@ -172,4 +198,45 @@ export async function deleteMediaFromCloud(url) {
   } catch (err) {
     console.warn('Cloud storage cleanup warning:', err?.message || err);
   }
+}
+
+export function formatStorageSize(bytes) {
+  if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes < 0) {
+    return '—';
+  }
+  if (bytes === 0) return '0 B';
+
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const exp = Math.min(
+    units.length - 1,
+    Math.floor(Math.log(bytes) / Math.log(1024))
+  );
+  const value = bytes / Math.pow(1024, exp);
+  return `${value >= 100 || exp === 0 ? value.toFixed(0) : value.toFixed(2)} ${units[exp]}`;
+}
+
+export async function fetchCloudinaryStorageUsage() {
+  const headers = await buildAdminHeaders();
+  const res = await fetch('/api/cloudinary-usage', {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || 'Unable to load Cloudinary storage.');
+  }
+
+  return {
+    usedBytes: Number(data.usedBytes ?? 0),
+    limitBytes: typeof data.limitBytes === 'number' ? data.limitBytes : null,
+    remainingBytes:
+      typeof data.remainingBytes === 'number' ? data.remainingBytes : null,
+    creditsUsed: typeof data.creditsUsed === 'number' ? data.creditsUsed : null,
+    creditsLimit: typeof data.creditsLimit === 'number' ? data.creditsLimit : null,
+    creditsRemaining:
+      typeof data.creditsRemaining === 'number' ? data.creditsRemaining : null,
+    plan: data.plan || '',
+  };
 }

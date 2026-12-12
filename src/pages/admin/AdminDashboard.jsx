@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Video,
@@ -10,8 +10,14 @@ import {
   Award,
   LogOut,
   ExternalLink,
+  HardDrive,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import {
+  fetchCloudinaryStorageUsage,
+  formatStorageSize,
+  onCloudinaryUsageChanged,
+} from '../../config/cloudinary';
 import ManageDroneAndHome from './ManageDroneAndHome';
 import ManageManagement from './ManageManagement';
 import ManageDevelopmentTeam from './ManageDevelopmentTeam';
@@ -32,16 +38,94 @@ const TABS = [
 export default function AdminDashboard() {
   const { logoutAdmin } = useAuth();
   const [activeTab, setActiveTab] = useState('home');
+  const [storageStats, setStorageStats] = useState(null);
+  const [sessionDeltaBytes, setSessionDeltaBytes] = useState(0);
+  const [storageError, setStorageError] = useState('');
+  const lastFetchedUsedRef = useRef(null);
+
+  const loadStorageStats = useCallback(async () => {
+    try {
+      const stats = await fetchCloudinaryStorageUsage();
+      setStorageStats(stats);
+      setStorageError('');
+
+      // Once Cloudinary's usage counter reflects new bytes, clear pending session delta
+      if (
+        lastFetchedUsedRef.current !== null &&
+        stats.usedBytes > lastFetchedUsedRef.current
+      ) {
+        setSessionDeltaBytes(0);
+      }
+      lastFetchedUsedRef.current = stats.usedBytes;
+    } catch (err) {
+      setStorageError(err?.message || 'Unable to fetch storage.');
+    }
+  }, []);
+
+  useEffect(() => {
+    loadStorageStats();
+  }, [loadStorageStats]);
+
+  useEffect(() => {
+    loadStorageStats();
+  }, [activeTab, loadStorageStats]);
+
+  useEffect(() => {
+    return onCloudinaryUsageChanged((deltaBytes) => {
+      if (deltaBytes > 0) {
+        setSessionDeltaBytes((prev) => prev + deltaBytes);
+      }
+      loadStorageStats();
+    });
+  }, [loadStorageStats]);
+
+  const effectiveUsedBytes = storageStats
+    ? storageStats.usedBytes + sessionDeltaBytes
+    : sessionDeltaBytes > 0
+    ? sessionDeltaBytes
+    : null;
+
+  const effectiveRemainingBytes =
+    storageStats && storageStats.limitBytes !== null && effectiveUsedBytes !== null
+      ? Math.max(0, storageStats.limitBytes - effectiveUsedBytes)
+      : null;
+
+  const usedLabel =
+    effectiveUsedBytes !== null ? formatStorageSize(effectiveUsedBytes) : '—';
+  const leftLabel =
+    effectiveRemainingBytes !== null
+      ? formatStorageSize(effectiveRemainingBytes)
+      : storageStats && typeof storageStats.creditsRemaining === 'number'
+      ? `${storageStats.creditsRemaining} Cr`
+      : '—';
 
   return (
     <div className="min-h-screen bg-slate-100">
       {/* Top Admin Header */}
       <header className="bg-aditya-navy text-white shadow-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 min-h-16 py-2 flex flex-wrap items-center justify-between gap-3">
           <div>
             <span className="font-extrabold text-amber-400 tracking-wide">
               ADITYA ADMIN PORTAL
             </span>
+          </div>
+
+          <div
+            title={storageError || undefined}
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/15 text-xs font-semibold"
+          >
+            <HardDrive className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            {effectiveUsedBytes === null && !storageError ? (
+              <span className="text-slate-200">Cloudinary: Loading...</span>
+            ) : effectiveUsedBytes === null && storageError ? (
+              <span className="text-amber-200">Cloudinary: Check API Keys</span>
+            ) : (
+              <span className="text-white whitespace-nowrap">
+                Used: <strong className="text-amber-300">{usedLabel}</strong>
+                <span className="mx-1.5 text-slate-400">|</span>
+                Left: <strong className="text-emerald-300">{leftLabel}</strong>
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-3">
