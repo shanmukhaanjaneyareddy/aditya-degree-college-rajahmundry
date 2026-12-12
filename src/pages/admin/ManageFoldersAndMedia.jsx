@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   FolderPlus,
   Folder,
@@ -14,6 +14,8 @@ import {
   Edit2,
   Check,
   X,
+  Download,
+  ExternalLink,
 } from 'lucide-react';
 import { useCollegeData } from '../../context/CollegeDataContext';
 import { uploadMediaToCloud } from '../../config/cloudinary';
@@ -45,12 +47,18 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [uploading, setUploading] = useState(false);
 
+  // Lightbox preview index for folderMedia
+  const [previewIndex, setPreviewIndex] = useState(null);
+
+  // Inline folder rename state
   const [renamingFolderId, setRenamingFolderId] = useState(null);
   const [renameFolderVal, setRenameFolderVal] = useState('');
 
+  // Drag-and-drop state for folder reordering
   const [draggedFolderId, setDraggedFolderId] = useState(null);
   const [dragOverFolderId, setDragOverFolderId] = useState(null);
 
+  // Drag-and-drop state for photo/video reordering inside a folder
   const [draggedMediaId, setDraggedMediaId] = useState(null);
   const [dragOverMediaId, setDragOverMediaId] = useState(null);
 
@@ -92,6 +100,29 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
         return new Date(b.uploadedAt || 0) - new Date(a.uploadedAt || 0);
       });
   }, [data.mediaItems, section, currentFolderId]);
+
+  useEffect(() => {
+    setPreviewIndex(null);
+  }, [currentFolderId, section]);
+
+  useEffect(() => {
+    if (previewIndex === null) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setPreviewIndex(null);
+      } else if (e.key === 'ArrowLeft') {
+        setPreviewIndex((prev) =>
+          prev === null ? null : (prev - 1 + folderMedia.length) % folderMedia.length
+        );
+      } else if (e.key === 'ArrowRight') {
+        setPreviewIndex((prev) =>
+          prev === null ? null : (prev + 1) % folderMedia.length
+        );
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewIndex, folderMedia.length]);
 
   const handleCreateFolder = (e) => {
     e.preventDefault();
@@ -266,8 +297,18 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
     setCaption('');
   };
 
+  const activePreviewItem =
+    previewIndex !== null && folderMedia[previewIndex] ? folderMedia[previewIndex] : null;
+  const activePreviewIsVideo = activePreviewItem
+    ? activePreviewItem.mediaType === 'video' || isYouTubeUrl(activePreviewItem.url)
+    : false;
+  const activePreviewYtId = activePreviewIsVideo
+    ? extractYouTubeId(activePreviewItem?.url)
+    : null;
+
   return (
     <div className="space-y-6">
+      {/* Breadcrumb Navigation */}
       <div className="flex flex-wrap items-center gap-2 bg-white px-4 py-3 rounded-xl border border-slate-200 text-sm">
         <button
           type="button"
@@ -292,6 +333,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
         ))}
       </div>
 
+      {/* Create Folder / Subfolder Box */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <h3 className="text-base font-extrabold text-aditya-navy mb-3 flex items-center gap-2">
           <FolderPlus className="w-5 h-5 text-amber-600" />
@@ -336,6 +378,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
         </form>
       </div>
 
+      {/* Subfolders List */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500">
@@ -513,6 +556,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
         )}
       </div>
 
+      {/* Photos & YouTube Video Adder + Drag-and-Drop Media Reorder */}
       {currentFolderId && (
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
           <div>
@@ -581,7 +625,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
             <div className="pt-4 border-t border-slate-100 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Gallery Items ({folderMedia.length})
+                  Gallery Items ({folderMedia.length}) — Click any image to view full size
                 </p>
                 {folderMedia.length > 1 && (
                   <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
@@ -611,7 +655,8 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
                       }}
                       onDrop={(e) => handleMediaDrop(e, item.id)}
                       onDragEnd={handleMediaDragEnd}
-                      className={`relative group rounded-xl overflow-hidden border bg-slate-100 aspect-[4/3] cursor-grab active:cursor-grabbing transition-all select-none ${
+                      onClick={() => setPreviewIndex(idx)}
+                      className={`relative group rounded-xl overflow-hidden border bg-slate-100 aspect-[4/3] cursor-pointer active:cursor-grabbing transition-all select-none ${
                         isDragging
                           ? 'opacity-45 border-amber-500 scale-[0.97]'
                           : isDragOver
@@ -668,7 +713,10 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
 
                       <button
                         type="button"
-                        onClick={() => deleteMediaItem(item.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteMediaItem(item.id);
+                        }}
                         className="absolute top-2 right-2 p-1.5 rounded-lg bg-red-600 text-white opacity-90 hover:opacity-100 shadow"
                         title="Remove Item"
                       >
@@ -680,6 +728,118 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Lightbox Modal for Viewing Uploaded Media */}
+      {activePreviewItem && previewIndex !== null && (
+        <div
+          onClick={() => setPreviewIndex(null)}
+          className="fixed inset-0 z-50 bg-black/90 flex flex-col justify-between p-4 sm:p-6 select-none"
+        >
+          {/* Top Bar */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-between gap-4 text-white"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-amber-400 truncate">
+                {breadcrumbs[breadcrumbs.length - 1]?.name || sectionLabel}
+              </p>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Photo {previewIndex + 1} of {folderMedia.length}
+                {activePreviewItem.caption ? ` • ${activePreviewItem.caption}` : ''}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {!activePreviewIsVideo && activePreviewItem.url && (
+                <a
+                  href={activePreviewItem.url}
+                  download
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shadow"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download</span>
+                </a>
+              )}
+
+              {activePreviewIsVideo && activePreviewItem.url && (
+                <a
+                  href={activePreviewItem.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Open YouTube</span>
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setPreviewIndex(null)}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                title="Close Preview (Esc)"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Center Media Stage */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex-1 flex items-center justify-center my-4 min-h-0"
+          >
+            {folderMedia.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPreviewIndex(
+                    (previewIndex - 1 + folderMedia.length) % folderMedia.length
+                  )
+                }
+                className="absolute left-1 sm:left-4 z-10 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white transition-colors"
+                title="Previous (Left Arrow)"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+            )}
+
+            {activePreviewIsVideo && activePreviewYtId ? (
+              <div className="w-full max-w-4xl aspect-video rounded-xl overflow-hidden bg-black shadow-2xl">
+                <iframe
+                  src={`https://www.youtube.com/embed/${activePreviewYtId}?autoplay=1`}
+                  title={activePreviewItem.caption || 'YouTube Video'}
+                  className="w-full h-full"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              </div>
+            ) : (
+              <img
+                src={activePreviewItem.url}
+                alt={activePreviewItem.caption || 'Preview'}
+                className="max-h-full max-w-full rounded-xl object-contain shadow-2xl bg-white"
+              />
+            )}
+
+            {folderMedia.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setPreviewIndex((previewIndex + 1) % folderMedia.length)}
+                className="absolute right-1 sm:right-4 z-10 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white transition-colors"
+                title="Next (Right Arrow)"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            )}
+          </div>
+
+          <div className="h-2" />
         </div>
       )}
     </div>

@@ -2,6 +2,8 @@ import { supabase, isSupabaseConfigured } from './firebase';
 
 const CLOUD_NAME = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME;
 const UPLOAD_PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET;
+const ADMIN_ID = import.meta.env.VITE_ADMIN_ID;
+const ADMIN_PASSWORD = import.meta.env.VITE_ADMIN_PASSWORD;
 
 async function getAdminAccessToken() {
   if (!isSupabaseConfigured || !supabase) return '';
@@ -24,7 +26,6 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
     resourceType === 'video' ||
     (resourceType !== 'image' && file?.type && file.type.startsWith('video/'));
 
-  // 1. Route all images (including pasted/dropped blobs) to Cloudinary
   if (!isVideo) {
     if (!CLOUD_NAME || !UPLOAD_PRESET) {
       throw new Error(
@@ -62,7 +63,6 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
     return data.secure_url;
   }
 
-  // 2. Route Drone Video to Supabase Storage
   if (videoTarget === 'supabase') {
     if (!isSupabaseConfigured || !supabase) {
       throw new Error(
@@ -91,7 +91,6 @@ export async function uploadMediaToCloud(file, resourceType = 'auto', videoTarge
     return data.publicUrl;
   }
 
-  // 3. Route all other videos directly to YouTube
   const token = await getAdminAccessToken();
   const initRes = await fetch('/api/youtube-upload', {
     method: 'POST',
@@ -133,18 +132,31 @@ export async function deleteMediaFromCloud(url) {
   try {
     if (url.includes('res.cloudinary.com/')) {
       const token = await getAdminAccessToken();
+      const headers = {
+        'Content-Type': 'application/json',
+      };
+
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      if (ADMIN_ID && ADMIN_PASSWORD) {
+        headers['x-admin-id'] = ADMIN_ID;
+        headers['x-admin-password'] = ADMIN_PASSWORD;
+      }
+
+      if (!token && (!ADMIN_ID || !ADMIN_PASSWORD)) {
+        return;
+      }
+
       const res = await fetch('/api/cloudinary-delete', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers,
         body: JSON.stringify({ url }),
       });
 
-      const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        console.error('Cloudinary delete API failed:', res.status, body);
+        const body = await res.json().catch(() => ({}));
+        console.warn('Cloudinary destroy skipped:', res.status, body?.error || '');
       }
       return;
     }
@@ -158,6 +170,6 @@ export async function deleteMediaFromCloud(url) {
       }
     }
   } catch (err) {
-    console.error('Cloud storage cleanup failed:', err);
+    console.warn('Cloud storage cleanup warning:', err?.message || err);
   }
 }
