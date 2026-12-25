@@ -16,6 +16,7 @@ import {
   X,
   Download,
   ExternalLink,
+  Calendar,
 } from 'lucide-react';
 import { useCollegeData } from '../../context/CollegeDataContext';
 import { uploadMediaToCloud } from '../../config/cloudinary';
@@ -25,6 +26,11 @@ import {
   getYouTubeThumbnailUrl,
 } from '../../config/youtube';
 import SmartImageInput from '../../components/SmartImageInput';
+
+const getYearSortScore = (yr) => {
+  const match = String(yr || '').match(/(\d{4})/);
+  return match ? Number(match[1]) : -Infinity;
+};
 
 export default function ManageFoldersAndMedia({ section, sectionLabel }) {
   const {
@@ -38,14 +44,33 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
     deleteMediaItem,
   } = useCollegeData();
 
+  const academicYearOptions = useMemo(() => {
+    const base = Array.isArray(data.academicYears) ? [...data.academicYears] : [];
+    const unique = Array.from(new Set(base.filter(Boolean)));
+    return unique.length > 0 ? unique : ['2025-2026'];
+  }, [data.academicYears]);
+
+  const newestAcademicYear = useMemo(() => {
+    const sorted = [...academicYearOptions].sort((a, b) => {
+      const scoreA = getYearSortScore(a);
+      const scoreB = getYearSortScore(b);
+      if (scoreA !== scoreB) return scoreB - scoreA;
+      return String(b).localeCompare(String(a));
+    });
+    return sorted[0] || '2025-2026';
+  }, [academicYearOptions]);
+
   const [currentFolderId, setCurrentFolderId] = useState(null);
   const [newFolderName, setNewFolderName] = useState('');
-  const [selectedAcademicYear, setSelectedAcademicYear] = useState(
-    data.academicYears[0] || '2025-2026'
-  );
+  const [selectedAcademicYear, setSelectedAcademicYear] = useState(newestAcademicYear);
   const [caption, setCaption] = useState('');
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [deletingMediaId, setDeletingMediaId] = useState(null);
+
+  // Pending upload academic-year prompt state (supports both 'image' and 'video')
+  const [pendingUpload, setPendingUpload] = useState(null);
+  const [pendingYear, setPendingYear] = useState(newestAcademicYear);
 
   // Lightbox preview index for folderMedia
   const [previewIndex, setPreviewIndex] = useState(null);
@@ -65,6 +90,11 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
   const sectionFolders = useMemo(
     () => data.folders.filter((f) => f.section === section),
     [data.folders, section]
+  );
+
+  const currentFolder = useMemo(
+    () => sectionFolders.find((f) => f.id === currentFolderId) || null,
+    [sectionFolders, currentFolderId]
   );
 
   const breadcrumbs = useMemo(() => {
@@ -102,7 +132,14 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
   }, [data.mediaItems, section, currentFolderId]);
 
   useEffect(() => {
+    setSelectedAcademicYear((prev) =>
+      academicYearOptions.includes(prev) ? prev : newestAcademicYear
+    );
+  }, [academicYearOptions, newestAcademicYear]);
+
+  useEffect(() => {
     setPreviewIndex(null);
+    setPendingUpload(null);
   }, [currentFolderId, section]);
 
   useEffect(() => {
@@ -236,40 +273,40 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
     setDragOverMediaId(null);
   };
 
+  const handleDeleteMediaItem = async (e, item, idx) => {
+    e.stopPropagation();
+    if (!item?.id || deletingMediaId) return;
+
+    setDeletingMediaId(item.id);
+    try {
+      await deleteMediaItem(item.id);
+      setPreviewIndex((prev) => {
+        if (prev === null || prev === idx) return null;
+        return prev > idx ? prev - 1 : prev;
+      });
+    } catch (err) {
+      alert('Failed to delete item: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setDeletingMediaId(null);
+    }
+  };
+
+  // Step 1 (Photos): Auto-select newest academic year and open confirmation modal
   const handleProcessPhotoFiles = useCallback(
-    async (files) => {
+    (files) => {
       const validFiles = Array.from(files || []).filter(
         (f) => f && f.type && f.type.startsWith('image/')
       );
       if (validFiles.length === 0 || !currentFolderId) return;
 
-      setUploading(true);
-      try {
-        const uploadedItems = [];
-        for (const file of validFiles) {
-          const url = await uploadMediaToCloud(file, 'image');
-          uploadedItems.push({
-            id: `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            folderId: currentFolderId,
-            section,
-            mediaType: 'image',
-            url,
-            caption: caption.trim(),
-            uploadedAt: new Date().toISOString(),
-          });
-        }
-        await addMediaItems(uploadedItems);
-        setCaption('');
-      } catch (err) {
-        alert('Failed uploading images: ' + err.message);
-      } finally {
-        setUploading(false);
-      }
+      setPendingUpload({ type: 'image', files: validFiles });
+      setPendingYear(newestAcademicYear);
     },
-    [currentFolderId, section, caption, addMediaItems]
+    [currentFolderId, newestAcademicYear]
   );
 
-  const handleAddYouTubeVideo = async (e) => {
+  // Step 1 (YouTube): Validate URL, auto-select newest academic year, and open confirmation modal
+  const handleAddYouTubeVideo = (e) => {
     e.preventDefault();
     if (!currentFolderId || !youtubeUrl.trim()) return;
 
@@ -281,20 +318,61 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
       return;
     }
 
-    await addMediaItems([
-      {
-        id: `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        folderId: currentFolderId,
-        section,
-        mediaType: 'video',
-        url: `https://youtu.be/${videoId}`,
-        caption: caption.trim(),
-        uploadedAt: new Date().toISOString(),
-      },
-    ]);
+    setPendingUpload({ type: 'video', videoId });
+    setPendingYear(newestAcademicYear);
+  };
 
-    setYoutubeUrl('');
-    setCaption('');
+  // Step 2 (Both Photos & YouTube): Confirm academic year and save
+  const handleConfirmPendingUpload = async () => {
+    if (!pendingUpload || !currentFolderId) return;
+
+    const assignedYear = pendingYear || newestAcademicYear;
+    setUploading(true);
+    try {
+      if (pendingUpload.type === 'image') {
+        const uploadedItems = [];
+        for (const file of pendingUpload.files) {
+          const url = await uploadMediaToCloud(file, 'image');
+          uploadedItems.push({
+            id: `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            folderId: currentFolderId,
+            section,
+            mediaType: 'image',
+            url,
+            caption: caption.trim(),
+            academicYear: assignedYear,
+            uploadedAt: new Date().toISOString(),
+          });
+        }
+        await addMediaItems(uploadedItems);
+      } else if (pendingUpload.type === 'video') {
+        await addMediaItems([
+          {
+            id: `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            folderId: currentFolderId,
+            section,
+            mediaType: 'video',
+            url: `https://youtu.be/${pendingUpload.videoId}`,
+            caption: caption.trim(),
+            academicYear: assignedYear,
+            uploadedAt: new Date().toISOString(),
+          },
+        ]);
+        setYoutubeUrl('');
+      }
+
+      setPendingUpload(null);
+      setCaption('');
+    } catch (err) {
+      alert('Failed saving media: ' + err.message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleCancelPendingUpload = () => {
+    if (uploading) return;
+    setPendingUpload(null);
   };
 
   const activePreviewItem =
@@ -359,10 +437,10 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
           <select
             value={selectedAcademicYear}
             onChange={(e) => setSelectedAcademicYear(e.target.value)}
-            className="px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold"
+            className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900"
             title="Select Academic Year"
           >
-            {data.academicYears.map((yr) => (
+            {academicYearOptions.map((yr) => (
               <option key={yr} value={yr}>
                 AY {yr}
               </option>
@@ -567,7 +645,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
               </span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Select files, drag & drop images, or paste copied images with Ctrl+V to upload directly to Cloudinary, or add a YouTube video.
+              Select files, drag & drop images, paste with Ctrl+V, or add a YouTube link. The newest Academic Year is auto-selected; change it in the prompt if needed.
             </p>
           </div>
 
@@ -584,7 +662,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
           <SmartImageInput
             multiple
             listenGlobalPaste
-            disabled={uploading}
+            disabled={uploading || Boolean(pendingUpload)}
             onFilesSelected={handleProcessPhotoFiles}
             label={
               uploading
@@ -614,12 +692,81 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
 
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-sm shadow"
+              disabled={uploading || Boolean(pendingUpload)}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-sm shadow disabled:opacity-50"
             >
               <Plus className="w-4 h-4" />
               <span>Add YouTube Video</span>
             </button>
           </form>
+
+          {/* Post-Selection Academic Year Prompt (Photos & YouTube Videos) */}
+          {pendingUpload && (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 space-y-4">
+                <div className="flex items-center gap-2.5 text-aditya-navy">
+                  <Calendar className="w-5 h-5 text-amber-600 shrink-0" />
+                  <h4 className="text-base font-extrabold">
+                    {pendingUpload.type === 'video'
+                      ? 'Confirm Academic Year for YouTube Video'
+                      : `Confirm Academic Year for Photo${pendingUpload.files.length > 1 ? 's' : ''}`}
+                  </h4>
+                </div>
+
+                <p className="text-xs text-slate-600">
+                  {pendingUpload.type === 'video'
+                    ? 'YouTube video'
+                    : `${pendingUpload.files.length} image${pendingUpload.files.length > 1 ? 's' : ''}`}{' '}
+                  selected for{' '}
+                  <strong className="text-slate-900">
+                    {breadcrumbs[breadcrumbs.length - 1]?.name}
+                  </strong>
+                  . Existing items in this folder will not be changed.
+                </p>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Academic Year (Auto-selected newest)
+                  </label>
+                  <select
+                    value={pendingYear}
+                    onChange={(e) => setPendingYear(e.target.value)}
+                    disabled={uploading}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-aditya-blue"
+                  >
+                    {academicYearOptions.map((yr) => (
+                      <option key={yr} value={yr}>
+                        AY {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={handleCancelPendingUpload}
+                    className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-sm font-bold hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={handleConfirmPendingUpload}
+                    className="px-5 py-2 rounded-xl bg-aditya-navy hover:bg-aditya-blue text-amber-400 text-sm font-bold shadow disabled:opacity-50"
+                  >
+                    {uploading
+                      ? 'Saving...'
+                      : pendingUpload.type === 'video'
+                      ? 'Proceed & Add Video'
+                      : 'Proceed & Upload'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {folderMedia.length > 0 && (
             <div className="pt-4 border-t border-slate-100 space-y-3">
@@ -640,6 +787,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
                   const thumbSrc = isYouTubeUrl(item.url)
                     ? getYouTubeThumbnailUrl(item.url)
                     : item.url;
+                  const itemYear = item.academicYear || currentFolder?.academicYear;
                   const isDragging = draggedMediaId === item.id;
                   const isDragOver =
                     dragOverMediaId === item.id && draggedMediaId !== item.id;
@@ -670,9 +818,16 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
                         className="w-full h-full object-cover pointer-events-none"
                       />
 
-                      <div className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900/80 text-white text-[11px] font-bold shadow">
-                        <GripVertical className="w-3 h-3 text-amber-400" />
-                        <span>#{idx + 1}</span>
+                      <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900/80 text-white text-[11px] font-bold shadow">
+                          <GripVertical className="w-3 h-3 text-amber-400" />
+                          <span>#{idx + 1}</span>
+                        </span>
+                        {itemYear && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-500/95 text-aditya-navy text-[10px] font-extrabold shadow">
+                            AY {itemYear}
+                          </span>
+                        )}
                       </div>
 
                       {isVideo && (
@@ -713,11 +868,9 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
 
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteMediaItem(item.id);
-                        }}
-                        className="absolute top-2 right-2 p-1.5 rounded-lg bg-red-600 text-white opacity-90 hover:opacity-100 shadow"
+                        disabled={deletingMediaId === item.id}
+                        onClick={(e) => handleDeleteMediaItem(e, item, idx)}
+                        className="absolute top-2 right-2 p-1.5 rounded-lg bg-red-600 text-white opacity-90 hover:opacity-100 disabled:opacity-50 shadow"
                         title="Remove Item"
                       >
                         <Trash2 className="w-4 h-4" />

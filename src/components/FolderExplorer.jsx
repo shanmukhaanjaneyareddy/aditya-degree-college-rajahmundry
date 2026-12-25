@@ -30,24 +30,84 @@ export default function FolderExplorer({
   const [lightboxIndex, setLightboxIndex] = useState(null);
   const [activeVideoItem, setActiveVideoItem] = useState(null);
 
+  const folderMap = useMemo(
+    () => new Map(data.folders.map((f) => [f.id, f])),
+    [data.folders]
+  );
+
+  const getItemAcademicYear = useMemo(
+    () => (item) => {
+      if (item?.academicYear) return item.academicYear;
+      const parentFolder = item?.folderId ? folderMap.get(item.folderId) : null;
+      return parentFolder?.academicYear || null;
+    },
+    [folderMap]
+  );
+
+  const allSectionFolders = useMemo(
+    () => data.folders.filter((f) => f.section === section),
+    [data.folders, section]
+  );
+
+  const sectionMedia = useMemo(
+    () => data.mediaItems.filter((m) => m.section === section),
+    [data.mediaItems, section]
+  );
+
+  const getDescendantFolderIds = useMemo(
+    () => (rootId) => {
+      const ids = new Set([rootId]);
+      let added = true;
+      while (added) {
+        added = false;
+        for (const f of allSectionFolders) {
+          if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
+            ids.add(f.id);
+            added = true;
+          }
+        }
+      }
+      return ids;
+    },
+    [allSectionFolders]
+  );
+
   const sectionFolders = useMemo(() => {
-    return data.folders.filter((f) => {
-      if (f.section !== section) return false;
-      if (filterAcademicYear && f.academicYear !== filterAcademicYear) return false;
-      return true;
-    });
-  }, [data.folders, section, filterAcademicYear]);
+    if (!filterAcademicYear) return allSectionFolders;
+
+    const foldersWithMatchingMedia = new Set();
+    for (const item of sectionMedia) {
+      if (getItemAcademicYear(item) === filterAcademicYear && item.folderId) {
+        let cursor = folderMap.get(item.folderId);
+        while (cursor && cursor.section === section) {
+          foldersWithMatchingMedia.add(cursor.id);
+          cursor = cursor.parentId ? folderMap.get(cursor.parentId) : null;
+        }
+      }
+    }
+
+    return allSectionFolders.filter(
+      (f) =>
+        f.academicYear === filterAcademicYear || foldersWithMatchingMedia.has(f.id)
+    );
+  }, [
+    allSectionFolders,
+    filterAcademicYear,
+    sectionMedia,
+    getItemAcademicYear,
+    folderMap,
+    section,
+  ]);
 
   const breadcrumbs = useMemo(() => {
     const trail = [];
-    const map = new Map(data.folders.map((f) => [f.id, f]));
-    let cursor = currentFolderId ? map.get(currentFolderId) : null;
+    let cursor = currentFolderId ? folderMap.get(currentFolderId) : null;
     while (cursor) {
       trail.unshift(cursor);
-      cursor = cursor.parentId ? map.get(cursor.parentId) : null;
+      cursor = cursor.parentId ? folderMap.get(cursor.parentId) : null;
     }
     return trail;
-  }, [currentFolderId, data.folders]);
+  }, [currentFolderId, folderMap]);
 
   const childFolders = useMemo(() => {
     return sectionFolders
@@ -62,15 +122,21 @@ export default function FolderExplorer({
 
   const currentItems = useMemo(() => {
     if (!currentFolderId) return [];
-    return data.mediaItems
-      .filter((m) => m.section === section && m.folderId === currentFolderId)
+    return sectionMedia
+      .filter((m) => {
+        if (m.folderId !== currentFolderId) return false;
+        if (filterAcademicYear) {
+          return getItemAcademicYear(m) === filterAcademicYear;
+        }
+        return true;
+      })
       .sort((a, b) => {
         const orderA = typeof a.order === 'number' ? a.order : Number.MAX_SAFE_INTEGER;
         const orderB = typeof b.order === 'number' ? b.order : Number.MAX_SAFE_INTEGER;
         if (orderA !== orderB) return orderA - orderB;
         return new Date(b.uploadedAt || 0) - new Date(a.uploadedAt || 0);
       });
-  }, [data.mediaItems, section, currentFolderId]);
+  }, [sectionMedia, currentFolderId, filterAcademicYear, getItemAcademicYear]);
 
   const imageOnlyItems = useMemo(
     () =>
@@ -80,24 +146,15 @@ export default function FolderExplorer({
     [currentItems]
   );
 
-  const getDescendantFolderIds = (rootId) => {
-    const ids = new Set([rootId]);
-    let added = true;
-    while (added) {
-      added = false;
-      for (const f of sectionFolders) {
-        if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
-          ids.add(f.id);
-          added = true;
-        }
-      }
-    }
-    return ids;
-  };
-
   const countItemsRecursive = (folderId) => {
     const ids = getDescendantFolderIds(folderId);
-    return data.mediaItems.filter((m) => ids.has(m.folderId)).length;
+    return sectionMedia.filter((m) => {
+      if (!ids.has(m.folderId)) return false;
+      if (filterAcademicYear) {
+        return getItemAcademicYear(m) === filterAcademicYear;
+      }
+      return true;
+    }).length;
   };
 
   const getLatestCoverUrl = (folderId) => {
@@ -105,8 +162,11 @@ export default function FolderExplorer({
     let latestItem = null;
     let latestTime = -Infinity;
 
-    for (const item of data.mediaItems) {
+    for (const item of sectionMedia) {
       if (!ids.has(item.folderId) || !item.url) continue;
+      if (filterAcademicYear && getItemAcademicYear(item) !== filterAcademicYear) {
+        continue;
+      }
       const t = item.uploadedAt ? new Date(item.uploadedAt).getTime() : 0;
       if (t >= latestTime) {
         latestTime = t;
@@ -204,6 +264,7 @@ export default function FolderExplorer({
               ).length;
               const totalItems = countItemsRecursive(folder.id);
               const coverUrl = getLatestCoverUrl(folder.id);
+              const displayYear = filterAcademicYear || folder.academicYear;
 
               return (
                 <button
@@ -226,10 +287,10 @@ export default function FolderExplorer({
                       </div>
                     )}
 
-                    {folder.academicYear && (
+                    {displayYear && (
                       <span className="absolute top-3 right-3 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-900/75 backdrop-blur-sm text-white text-xs font-semibold shadow-sm">
                         <Calendar className="w-3 h-3 text-amber-400" />
-                        {folder.academicYear}
+                        {displayYear}
                       </span>
                     )}
 
@@ -268,7 +329,9 @@ export default function FolderExplorer({
             <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center">
               <ImageIcon className="w-12 h-12 text-slate-300 mx-auto mb-3" />
               <p className="font-semibold text-slate-700">
-                No photos or videos uploaded in this folder yet.
+                {filterAcademicYear
+                  ? `No photos or videos assigned to Academic Year ${filterAcademicYear} in this folder.`
+                  : 'No photos or videos uploaded in this folder yet.'}
               </p>
             </div>
           ) : (

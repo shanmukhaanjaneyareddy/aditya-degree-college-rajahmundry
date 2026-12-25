@@ -20,7 +20,7 @@ const parsePackageNumber = (val) => {
 
 export default function AcademicYear() {
   const { data } = useCollegeData();
-  const years = data.academicYears;
+  const years = data.academicYears || [];
 
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [activeTab, setActiveTab] = useState('activities'); // 'activities' | 'project_expos' | 'placements'
@@ -33,32 +33,54 @@ export default function AcademicYear() {
 
   const currentYear = years[selectedIndex] || '2025-26';
 
+  const folderById = useMemo(
+    () => new Map((data.folders || []).map((f) => [f.id, f])),
+    [data.folders]
+  );
+
   const yearPlacements = useMemo(() => {
-    return data.placements
+    return (data.placements || [])
       .filter((p) => p.academicYear === currentYear)
       .sort((a, b) => parsePackageNumber(b.packageLpa) - parsePackageNumber(a.packageLpa));
   }, [data.placements, currentYear]);
 
+  const countFoldersForSection = useMemo(
+    () => (section) => {
+      const folders = data.folders || [];
+      const mediaItems = data.mediaItems || [];
+      const rootFolders = folders.filter(
+        (f) => f.section === section && !f.parentId
+      );
+      const matchingRootIds = new Set(
+        rootFolders.filter((f) => f.academicYear === currentYear).map((f) => f.id)
+      );
+
+      for (const item of mediaItems) {
+        if (item.section !== section || !item.folderId) continue;
+        const itemYear =
+          item.academicYear || folderById.get(item.folderId)?.academicYear;
+        if (itemYear !== currentYear) continue;
+
+        let cursor = folderById.get(item.folderId);
+        while (cursor && cursor.parentId) {
+          cursor = folderById.get(cursor.parentId);
+        }
+        if (cursor) matchingRootIds.add(cursor.id);
+      }
+
+      return matchingRootIds.size;
+    },
+    [data.folders, data.mediaItems, folderById, currentYear]
+  );
+
   const activityFolderCount = useMemo(
-    () =>
-      data.folders.filter(
-        (f) =>
-          f.section === 'activities' &&
-          f.academicYear === currentYear &&
-          !f.parentId
-      ).length,
-    [data.folders, currentYear]
+    () => countFoldersForSection('activities'),
+    [countFoldersForSection]
   );
 
   const expoFolderCount = useMemo(
-    () =>
-      data.folders.filter(
-        (f) =>
-          f.section === 'project_expos' &&
-          f.academicYear === currentYear &&
-          !f.parentId
-      ).length,
-    [data.folders, currentYear]
+    () => countFoldersForSection('project_expos'),
+    [countFoldersForSection]
   );
 
   const handlePrevYear = () => {
