@@ -66,7 +66,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
   const [caption, setCaption] = useState('');
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [uploading, setUploading] = useState(false);
-  const [deletingMediaId, setDeletingMediaId] = useState(null);
+  const [deletingMediaIds, setDeletingMediaIds] = useState(() => new Set());
 
   // Pending upload academic-year prompt state (supports both 'image' and 'video')
   const [pendingUpload, setPendingUpload] = useState(null);
@@ -275,9 +275,14 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
 
   const handleDeleteMediaItem = async (e, item, idx) => {
     e.stopPropagation();
-    if (!item?.id || deletingMediaId) return;
+    if (!item?.id || deletingMediaIds.has(item.id)) return;
 
-    setDeletingMediaId(item.id);
+    setDeletingMediaIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+
     try {
       await deleteMediaItem(item.id);
       setPreviewIndex((prev) => {
@@ -287,7 +292,11 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
     } catch (err) {
       alert('Failed to delete item: ' + (err?.message || 'Unknown error'));
     } finally {
-      setDeletingMediaId(null);
+      setDeletingMediaIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   };
 
@@ -868,7 +877,7 @@ export default function ManageFoldersAndMedia({ section, sectionLabel }) {
 
                       <button
                         type="button"
-                        disabled={deletingMediaId === item.id}
+                        disabled={deletingMediaIds.has(item.id)}
                         onClick={(e) => handleDeleteMediaItem(e, item, idx)}
                         className="absolute top-2 right-2 p-1.5 rounded-lg bg-red-600 text-white opacity-90 hover:opacity-100 disabled:opacity-50 shadow"
                         title="Remove Item"
